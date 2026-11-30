@@ -13,11 +13,15 @@ public static class ShipmentReports
     public static ShipmentSummary Summarize(IEnumerable<Shipment> branchShipments)
     {
         var all = branchShipments.ToList();
-        return new(all.Count, all.Count(s => s.Status == "Pending"), all.Count(s => s.Status == "Delivered"),
+        return new(all.Count, all.Count(s => s.Status == "Pending"), all.Count(s => s.Status == "InTransit"),
             all.Count(s => s.Status == "Delivered"), all.Count(s => s.Status == "Exception"));
     }
 
-    private static string Escape(string value) => value;
+    private static string Escape(string value)
+    {
+        if (!value.Contains(',') && !value.Contains('"') && !value.Contains('\r') && !value.Contains('\n')) return value;
+        return $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    }
 
     public static string Csv(IEnumerable<Shipment> displayed)
     {

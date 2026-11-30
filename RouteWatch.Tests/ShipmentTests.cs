@@ -98,7 +98,7 @@ public sealed class ShipmentTests
         Assert.Equal(3, afterUpdate.Count);
         var updated = Assert.Single(afterUpdate, s => s.TrackingNumber == "TRACK-01");
         Assert.Equal("Delivered", updated.Status);
-        Assert.Equal("2026-11-12T10:00:00Z", updated.LastUpdatedUtc.ToString("O", CultureInfo.InvariantCulture));
+        Assert.Equal(DateTimeOffset.Parse("2026-11-12T10:00:00Z", CultureInfo.InvariantCulture), updated.LastUpdatedUtc);
         var omitted = Assert.Single(afterUpdate, s => s.TrackingNumber == "TRACK-02");
         Assert.Equal("InTransit", omitted.Status);
         Assert.Equal("Depot, North", omitted.Origin);
@@ -129,6 +129,8 @@ public sealed class ShipmentTests
         Assert.Equal("Davao", secondShipment.Origin);
         Assert.Empty(await env.Service.GetBranchAsync("BR-003"));
 
+        Assert.Equal(new[] { "TRACK-02" }, ShipmentReports.Filter(firstBranch, "InTransit").Select(s => s.TrackingNumber));
+        Assert.Equal(new[] { "TRACK-01" }, ShipmentReports.Filter(secondBranch, "Delivered").Select(s => s.TrackingNumber));
         var firstSummary = ShipmentReports.Summarize(ShipmentReports.Filter(firstBranch, "All"));
         var secondSummary = ShipmentReports.Summarize(ShipmentReports.Filter(secondBranch, "All"));
         Assert.Equal(new ShipmentSummary(2, 1, 1, 0, 0), firstSummary);
@@ -206,6 +208,44 @@ public sealed class ShipmentTests
 
         await reopenedService.InitializeAsync();
         Assert.Equal(expected, Snapshot(await reopenedService.GetBranchAsync("BR-001")));
+    }
+
+    [Fact]
+    public async Task LegacyDatabaseUpgradeKeepsLatestDuplicateAndAddsUniqueIdentityIndex()
+    {
+        await using var env = new TestEnvironment();
+        await using (var legacyDb = new ShipmentDb(env.Options))
+        {
+            await legacyDb.Database.EnsureCreatedAsync();
+            await legacyDb.Database.ExecuteSqlRawAsync("DROP INDEX \"IX_Shipments_BranchCode_TrackingNumber\"");
+            await legacyDb.Database.ExecuteSqlRawAsync(
+                "CREATE INDEX \"IX_Shipments_BranchCode_TrackingNumber\" ON \"Shipments\" (\"BranchCode\", \"TrackingNumber\")");
+            legacyDb.Shipments.AddRange(
+                new Shipment
+                {
+                    BranchCode = "BR-777", TrackingNumber = "LEGACY-01", Origin = "Old origin",
+                    Destination = "Old destination", Status = "Pending",
+                    LastUpdatedUtc = DateTimeOffset.Parse("2026-11-10T08:00:00Z", CultureInfo.InvariantCulture)
+                },
+                new Shipment
+                {
+                    BranchCode = "BR-777", TrackingNumber = "LEGACY-01", Origin = "Updated origin",
+                    Destination = "Updated destination", Status = "Delivered",
+                    LastUpdatedUtc = DateTimeOffset.Parse("2026-11-11T08:00:00Z", CultureInfo.InvariantCulture)
+                });
+            await legacyDb.SaveChangesAsync();
+        }
+
+        await env.Service.InitializeAsync();
+
+        var latest = Assert.Single(await env.Service.GetBranchAsync("BR-777"));
+        Assert.Equal("Updated origin", latest.Origin);
+        Assert.Equal("Delivered", latest.Status);
+        await using var upgradedDb = new ShipmentDb(env.Options);
+        var identityIndexIsUnique = await upgradedDb.Database.SqlQueryRaw<int>(
+                "SELECT \"unique\" AS \"Value\" FROM pragma_index_list('Shipments') WHERE \"name\" = 'IX_Shipments_BranchCode_TrackingNumber'")
+            .SingleAsync();
+        Assert.Equal(1, identityIndexIsUnique);
     }
 
     private static async Task SeedBranch001Async(TestEnvironment env)

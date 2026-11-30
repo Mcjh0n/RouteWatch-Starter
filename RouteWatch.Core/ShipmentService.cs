@@ -15,6 +15,25 @@ public sealed class ShipmentService(HttpClient http, DbContextOptions<ShipmentDb
     {
         await using var db = new ShipmentDb(database);
         await db.Database.EnsureCreatedAsync(cancellationToken);
+
+        var hasUniqueIdentityIndex = await db.Database.SqlQueryRaw<int>(
+                "SELECT \"unique\" AS \"Value\" FROM pragma_index_list('Shipments') WHERE \"name\" = 'IX_Shipments_BranchCode_TrackingNumber'")
+            .FirstOrDefaultAsync(cancellationToken) == 1;
+        if (hasUniqueIdentityIndex) return;
+
+        // Upgrade databases created by the starter: retain the most recently inserted
+        // copy of each identity before enforcing uniqueness.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlRawAsync(
+            "DELETE FROM \"Shipments\" WHERE \"Id\" NOT IN (SELECT MAX(\"Id\") FROM \"Shipments\" GROUP BY \"BranchCode\", \"TrackingNumber\")",
+            cancellationToken);
+        await db.Database.ExecuteSqlRawAsync(
+            "DROP INDEX IF EXISTS \"IX_Shipments_BranchCode_TrackingNumber\"",
+            cancellationToken);
+        await db.Database.ExecuteSqlRawAsync(
+            "CREATE UNIQUE INDEX \"IX_Shipments_BranchCode_TrackingNumber\" ON \"Shipments\" (\"BranchCode\", \"TrackingNumber\")",
+            cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<Shipment>> GetBranchAsync(string branch, CancellationToken cancellationToken = default)
@@ -22,6 +41,7 @@ public sealed class ShipmentService(HttpClient http, DbContextOptions<ShipmentDb
         if (!ShipmentRules.ValidBranch(branch)) throw new ArgumentException("Enter a branch such as BR-001.");
         await using var db = new ShipmentDb(database);
         return await db.Shipments.AsNoTracking()
+            .Where(x => x.BranchCode == branch)
             .OrderBy(x => x.TrackingNumber).ToListAsync(cancellationToken);
     }
 
@@ -34,9 +54,14 @@ public sealed class ShipmentService(HttpClient http, DbContextOptions<ShipmentDb
         var path = useDelayTestEndpoint ? "/api/test/shipments?branchCode=" : "/api/shipments?branchCode=";
         var uri = new Uri(root, path + Uri.EscapeDataString(branch) + (useDelayTestEndpoint ? "&mode=delay" : ""));
         using var response = await http.GetAsync(uri, cancellationToken);
+        response.EnsureSuccessStatusCode();
+
         ApiResponse? payload;
         try { payload = await response.Content.ReadFromJsonAsync<ApiResponse>(cancellationToken); }
-        catch (JsonException) { return 0; }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("The service returned invalid JSON.", exception);
+        }
         if (payload?.BranchCode != branch || payload.Shipments is null)
             throw new InvalidDataException("The response does not match the requested branch.");
         var unique = new HashSet<string>(StringComparer.Ordinal);
@@ -50,10 +75,18 @@ public sealed class ShipmentService(HttpClient http, DbContextOptions<ShipmentDb
         }
         await using var db = new ShipmentDb(database);
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        var savedByTrackingNumber = (await db.Shipments
+                .Where(s => s.BranchCode == branch)
+                .ToListAsync(cancellationToken))
+            .ToDictionary(s => s.TrackingNumber, StringComparer.Ordinal);
         foreach (var item in payload.Shipments)
         {
-            var saved = new Shipment { BranchCode = branch, TrackingNumber = item.TrackingNumber! };
-            db.Shipments.Add(saved);
+            if (!savedByTrackingNumber.TryGetValue(item.TrackingNumber!, out var saved))
+            {
+                saved = new Shipment { BranchCode = branch, TrackingNumber = item.TrackingNumber! };
+                db.Shipments.Add(saved);
+                savedByTrackingNumber.Add(saved.TrackingNumber, saved);
+            }
             saved.Origin = item.Origin!; saved.Destination = item.Destination!;
             saved.Status = item.Status!; saved.LastUpdatedUtc = item.LastUpdatedUtc!.Value;
         }
