@@ -43,4 +43,4 @@ Distribute the entire `publish\win-x64` folder. Launch `RouteWatch.Desktop.exe` 
 
 ## AI assistance
 
-AI assistance was used to implement and review the test cases, repair application behavior, and prepare the verification documentation. The pair should review the changes and be prepared to explain them.
+AI assistance was used to implement and review the test cases, repair application behavior, and prepare the verification documentation.
