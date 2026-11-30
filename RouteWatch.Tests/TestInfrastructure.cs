@@ -22,6 +22,7 @@ public sealed class FakeHttpHandler : HttpMessageHandler
 public sealed class TestEnvironment : IAsyncDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "routewatch-tests-" + Guid.NewGuid().ToString("N"));
+    public string DatabasePath => Path.Combine(_directory, "shipments.db");
     public FakeHttpHandler Handler { get; } = new();
     public HttpClient Client { get; }
     public DbContextOptions<ShipmentDb> Options { get; }
@@ -29,7 +30,7 @@ public sealed class TestEnvironment : IAsyncDisposable
     public TestEnvironment()
     {
         Directory.CreateDirectory(_directory);
-        Options = new DbContextOptionsBuilder<ShipmentDb>().UseSqlite($"Data Source={Path.Combine(_directory, "shipments.db")};Pooling=False").Options;
+        Options = new DbContextOptionsBuilder<ShipmentDb>().UseSqlite($"Data Source={DatabasePath};Pooling=False").Options;
         Client = new HttpClient(Handler);
         Service = new ShipmentService(Client, Options);
     }
